@@ -1,0 +1,39 @@
+// The page's own script, run in node. No packages needed.
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+
+const script = readFileSync(new URL('index.html', import.meta.url), 'utf8').match(/<script>([\s\S]*)<\/script>/)[1];
+const module = { exports: {} };
+new Function('module', script)(module);
+const { toEnv, toAws } = module.exports;
+const opts = { escapeDollar: true, sort: false, keepEmpty: true };
+const aws = (t, o) => { const r = toAws(t, { ...opts, ...o }); return { ...r, json: r.text ? JSON.parse(r.text) : null }; };
+
+// every value is a string, and nothing is lost on the way
+const list = '- name: A\n  value: "true"\n- name: B\n  value: 3000\n- name: C\n  value: pa$$"w\\ord\n- name: D\n  value: ""\n';
+assert.deepEqual(aws(list).json, { A: 'true', B: '3000', C: 'pa$$"w\\ord', D: '' });
+assert.equal(aws(list).text.split('\n')[1], '  "A": "true",');
+assert.deepEqual(Object.keys(aws(list, { keepEmpty: false }).json), ['A', 'B', 'C']);
+assert.equal(aws('').text, '');
+
+// block text and a reference
+const more = 'env:\n  - name: PEM\n    value: |\n      one\n      two\n  - name: REF\n    valueFrom:\n      secretKeyRef:\n        name: s\n        key: k\n';
+assert.deepEqual(aws(more).json, { PEM: 'one\ntwo' });
+assert.match(aws(more).warnings.join(), /REF comes from a reference/);
+
+// build arguments, base and environment pasted one after the other
+const all = aws('X=1\nURL=https://a.b/c?d=e\n\n- name: Y\n  value: base\n- name: X\n  value: "1"\nY: environment\nZ: "z z"\n{\n  "OLD": "kept",\n  "LAST": "q\\"q"\n}\n');
+assert.deepEqual(all.json, { X: '1', URL: 'https://a.b/c?d=e', Y: 'environment', Z: 'z z', OLD: 'kept', LAST: 'q"q' });
+assert.equal(all.warnings.length, 1, all.warnings.join());
+assert.match(all.warnings[0], /^Y appears twice with different values/);
+
+// AWS JSON goes in and comes out the same
+assert.deepEqual(aws(aws(list).text).json, aws(list).json);
+
+// a secret copied as one line, with more settings under it
+assert.deepEqual(aws('{"A":"1","B":"x"}\nB=2\n').json, { A: '1', B: '2' });
+
+// .env is as it was
+assert.equal(toEnv(list, opts).text, 'A=true\nB=3000\nC=\'pa\\$\\$"w\\ord\'\nD=\n');
+assert.match(toEnv(more, opts).text, /^PEM="one\\ntwo"\n# REF=  \(valueFrom: /);
+console.log('all passed');

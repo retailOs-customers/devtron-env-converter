@@ -32,13 +32,19 @@
   @media (max-width: 800px) { .grid { grid-template-columns: 1fr; } }
   .panel { background: var(--panel); border: 1px solid var(--border); border-radius: 10px;
     padding: 12px; display: flex; flex-direction: column; min-width: 0; }
-  .panel h2 { font-size: 14px; margin: 0 0 8px; display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+  .panel h2 { font-size: 14px; margin: 0 0 8px; display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
   textarea { width: 100%; min-height: 420px; resize: vertical; padding: 10px;
     border: 1px solid var(--border); border-radius: 8px; background: var(--code-bg); color: var(--text);
     font: 13px/1.45 ui-monospace, SFMono-Regular, Menlo, monospace; white-space: pre; }
   .opts { display: flex; flex-wrap: wrap; gap: 6px 16px; margin: 10px 0 0; font-size: 13px; color: var(--muted); }
   .opts label { display: inline-flex; gap: 6px; align-items: center; cursor: pointer; }
-  .btns { display: flex; gap: 8px; }
+  .btns, .formats { display: flex; gap: 8px; }
+  .formats { gap: 0; }
+  .formats button { border-radius: 0; }
+  .formats button:first-child { border-radius: 7px 0 0 7px; }
+  .formats button:last-child { border-radius: 0 7px 7px 0; border-left: 0; }
+  .formats button[aria-pressed="true"] { background: var(--text); border-color: var(--text); color: var(--panel); }
+  .opts label:has(input:disabled) { opacity: .5; cursor: default; }
   button { font: inherit; font-size: 13px; padding: 5px 12px; border-radius: 7px; cursor: pointer;
     border: 1px solid var(--border); background: var(--panel); color: var(--text); }
   button.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-text); }
@@ -47,18 +53,19 @@
     color: var(--warn-text); font-size: 13px; }
   .warns:empty { display: none; }
   .warns ul { margin: 4px 0 0; padding-left: 18px; }
+  .panel .note { margin: 10px 0 0; }
   .note { margin-top: 16px; color: var(--muted); font-size: 13px; }
   code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12.5px; }
 </style>
 </head>
 <body>
 <main>
-  <h1>Devtron env → .env</h1>
-  <p class="sub">Paste the env block from Devtron (deployment template <code>- name / value</code> list, or a ConfigMap/Secret <code>KEY: value</code> map). You get lines you can drop into <code>.env.local</code>.</p>
+  <h1>Devtron env → .env or AWS secret</h1>
+  <p class="sub">Paste the env block from Devtron (deployment template <code>- name / value</code> list, or a ConfigMap/Secret <code>KEY: value</code> map, or <code>KEY=value</code> lines). You get <code>.env.local</code> lines, or JSON for the Plaintext tab of a secret in AWS Secrets Manager. You can paste several blocks one after the other: when a name repeats, the last one wins.</p>
 
   <div class="grid">
     <section class="panel">
-      <h2>Devtron YAML <span class="btns"><button id="clear">Clear</button></span></h2>
+      <h2>Devtron <span class="btns"><button id="clear">Clear</button></span></h2>
       <textarea id="input" spellcheck="false" placeholder="- name: NEW_RELIC_LOG_LEVEL
   value: info
 - name: NEW_RELIC_DISTRIBUTED_TRACING_ENABLED
@@ -70,9 +77,10 @@
       </div>
     </section>
     <section class="panel">
-      <h2>.env <span class="count" id="count"></span>
+      <h2><span class="formats" role="group" aria-label="Output format"><button id="fmtEnv" aria-pressed="true">.env</button><button id="fmtAws" aria-pressed="false">AWS JSON</button></span> <span class="count" id="count"></span>
         <span class="btns"><button id="copy" class="primary">Copy</button><button id="download">Download .env.local</button></span></h2>
-      <textarea id="output" spellcheck="false" readonly></textarea>
+      <textarea id="output" spellcheck="false" readonly aria-label="Result"></textarea>
+      <p class="note" id="awsNote" hidden>In AWS: open the secret, Plaintext tab, and paste. Saving replaces the whole secret, so names that are not here are removed. To add to a secret, paste its current JSON on the left first.</p>
     </section>
   </div>
   <div class="warns" id="warns"></div>
@@ -115,6 +123,16 @@ function readBlock(lines, i, indentOf) {
 function parseDevtron(text) {
   const lines = text.replace(/\r\n?/g, '\n').split('\n');
   const entries = []; const warnings = [];
+  // a JSON object, such as the current value of an AWS secret
+  const readJson = (json, line) => {
+    try {
+      const o = JSON.parse(json);
+      if (!o || typeof o !== 'object' || Array.isArray(o)) return false;
+      for (const [key, v] of Object.entries(o)) entries.push({ key, value: typeof v === 'string' ? v : JSON.stringify(v), line });
+      return true;
+    } catch { return false; }
+  };
+  if (readJson(text, 1)) return { entries, warnings };
   let cur = null;
   const push = () => { if (cur) { entries.push(cur); cur = null; } };
   for (let i = 0; i < lines.length; i++) {
@@ -123,8 +141,23 @@ function parseDevtron(text) {
     if (!t || t.startsWith('#') || /^(env|envVariables|data|stringData)\s*:\s*$/.test(t)) continue;
     const indent = line.match(/^\s*/)[0].length;
     let m;
+    // the list ended and another block starts
+    if (cur && indent <= cur.indent && !t.startsWith('-') && (cur.value !== undefined || cur.ref !== undefined)) push();
+    if (!cur) {
+      if (/^\{.+\}$/.test(t) && readJson(t, i + 1)) continue;
+      if (/^[{}],?$/.test(t)) continue;                     // JSON pasted next to another block
+      if ((m = t.match(/^("(?:[^"\\]|\\.)+")\s*:\s*("(?:[^"\\]|\\.)*"|[^\s",{}[\]]+)\s*,?$/))) {
+        let value = m[2];
+        try { if (value[0] === '"') value = JSON.parse(value); entries.push({ key: JSON.parse(m[1]), value, line: i + 1 }); continue; }
+        catch { /* not JSON after all: reported below */ }
+      }
+      if ((m = t.match(/^(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)=(.*)$/))) {   // KEY=value
+        entries.push({ key: m[1], value: unquoteYaml(m[2]), line: i + 1 });
+        continue;
+      }
+    }
     if ((m = t.match(/^-\s*name\s*:\s*(.+)$/))) {         // list form: - name: KEY
-      push(); cur = { key: unquoteYaml(m[1]), value: undefined, line: i + 1 }; continue;
+      push(); cur = { key: unquoteYaml(m[1]), value: undefined, line: i + 1, indent }; continue;
     }
     if (cur && (m = t.match(/^value\s*:\s*(.*)$/))) {
       const rest = m[1].trim();
@@ -178,46 +211,65 @@ function quoteEnv(value, escapeDollar) {
   return `"${v.replace(/\n/g, '\\n').replace(/"/g, '\\"')}"`;
 }
 
-function toEnv(text, opts) {
+/** The entries to write, one per name. A name that repeats with another value is reported, and the last one wins. */
+function pick(text, opts) {
   const { entries, warnings } = parseDevtron(text);
-  const seen = new Map(); const out = [];
+  const last = new Map();
   for (const e of entries) {
-    if (seen.has(e.key)) warnings.push(`${e.key} appears twice (line ${seen.get(e.key)} and ${e.line}); the last one wins.`);
-    seen.set(e.key, e.line);
+    const before = last.get(e.key);
+    if (before && (before.value !== e.value || before.ref !== e.ref))
+      warnings.push(`${e.key} appears twice with different values (line ${before.line} and ${e.line}); the last one wins.`);
+    last.set(e.key, e);
   }
-  const last = new Map(); for (const e of entries) last.set(e.key, e);
   let list = [...last.values()];
   if (opts.sort) list.sort((a, b) => a.key.localeCompare(b.key));
-  let n = 0;
-  for (const e of list) {
-    if (e.ref !== undefined && e.value === undefined) {
-      out.push(`# ${e.key}=  (valueFrom: ${e.ref})`);
-      warnings.push(`${e.key} comes from a reference (${e.ref}). Fill it in by hand.`);
-      continue;
-    }
-    const v = e.value ?? '';
-    if (v === '' && !opts.keepEmpty) continue;
-    out.push(`${e.key}=${quoteEnv(v, opts.escapeDollar)}`); n++;
-  }
-  return { env: out.join('\n') + (out.length ? '\n' : ''), count: n, warnings };
+  const refs = list.filter((e) => e.ref !== undefined && e.value === undefined);
+  for (const e of refs) warnings.push(`${e.key} comes from a reference (${e.ref}). Fill it in by hand.`);
+  list = list.filter((e) => refs.includes(e) || (e.value ?? '') !== '' || opts.keepEmpty);
+  return { list, refs, warnings, count: list.length - refs.length };
 }
 
-if (typeof module !== 'undefined') module.exports = { parseDevtron, toEnv, quoteEnv };
+function toEnv(text, opts) {
+  const { list, refs, warnings, count } = pick(text, opts);
+  const out = list.map((e) => refs.includes(e)
+    ? `# ${e.key}=  (valueFrom: ${e.ref})`
+    : `${e.key}=${quoteEnv(e.value ?? '', opts.escapeDollar)}`);
+  return { text: out.join('\n') + (out.length ? '\n' : ''), count, warnings };
+}
+
+/** AWS Secrets Manager keeps names and values as strings, so true and 3000 get quotes too. JSON has no comments: references are only reported. */
+function toAws(text, opts) {
+  const { list, refs, warnings, count } = pick(text, opts);
+  const pairs = list.filter((e) => !refs.includes(e)).map((e) => [e.key, e.value ?? '']);
+  // written pair by pair: an object would move a numeric name to the top
+  const out = pairs.map(([k, v]) => `  ${JSON.stringify(k)}: ${JSON.stringify(v)}`);
+  return { text: out.length ? `{\n${out.join(',\n')}\n}\n` : '', count, warnings };
+}
+
+if (typeof module !== 'undefined') module.exports = { parseDevtron, toEnv, toAws, quoteEnv };
 
 // ---- UI ----
 if (typeof document !== 'undefined') {
   const $ = (id) => document.getElementById(id);
+  let aws = location.hash === '#aws';
   const render = () => {
-    const r = toEnv($('input').value, {
+    $('fmtEnv').setAttribute('aria-pressed', String(!aws)); $('fmtAws').setAttribute('aria-pressed', String(aws));
+    $('optDollar').disabled = aws;   // only .env files expand $VAR
+    $('awsNote').hidden = !aws;
+    $('download').textContent = aws ? 'Download secret.json' : 'Download .env.local';
+    const r = (aws ? toAws : toEnv)($('input').value, {
       escapeDollar: $('optDollar').checked, sort: $('optSort').checked, keepEmpty: $('optEmpty').checked,
     });
-    $('output').value = r.env;
+    $('output').value = r.text;
     $('count').textContent = r.count ? `${r.count} variable${r.count === 1 ? '' : 's'}` : '';
     $('warns').innerHTML = r.warnings.length
       ? '<strong>Check these:</strong><ul>' + r.warnings.map((w) => `<li>${w.replace(/[<>&]/g, (c) => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;' }[c]))}</li>`).join('') + '</ul>'
       : '';
   };
   ['input', 'optDollar', 'optSort', 'optEmpty'].forEach((id) => $(id).addEventListener('input', render));
+  const choose = (v) => { aws = v; history.replaceState(null, '', v ? '#aws' : location.pathname); render(); };
+  $('fmtEnv').addEventListener('click', () => choose(false));
+  $('fmtAws').addEventListener('click', () => choose(true));
   $('clear').addEventListener('click', () => { $('input').value = ''; render(); $('input').focus(); });
   $('copy').addEventListener('click', async () => {
     const b = $('copy');
@@ -226,8 +278,8 @@ if (typeof document !== 'undefined') {
     setTimeout(() => (b.textContent = 'Copy'), 1200);
   });
   $('download').addEventListener('click', () => {
-    const blob = new Blob([$('output').value], { type: 'text/plain' });
-    const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = '.env.local';
+    const blob = new Blob([$('output').value], { type: aws ? 'application/json' : 'text/plain' });
+    const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = aws ? 'secret.json' : '.env.local';
     a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000);
   });
   render();
