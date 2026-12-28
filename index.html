@@ -61,7 +61,7 @@
 <body>
 <main>
   <h1>Devtron env → .env or AWS secret</h1>
-  <p class="sub">Paste the env block from Devtron (deployment template <code>- name / value</code> list, or a ConfigMap/Secret <code>KEY: value</code> map, or <code>KEY=value</code> lines). You get <code>.env.local</code> lines, or JSON for the Plaintext tab of a secret in AWS Secrets Manager. You can paste several blocks one after the other: when a name repeats, the last one wins.</p>
+  <p class="sub">Paste the env block from Devtron (deployment template <code>- name / value</code> list, or a ConfigMap/Secret <code>KEY: value</code> map, <code>KEY=value</code> lines, or build arguments copied from the screen, with each value under its name). You get <code>.env.local</code> lines, or JSON for the Plaintext tab of a secret in AWS Secrets Manager. You can paste several blocks one after the other: when a name repeats, the last one wins.</p>
 
   <div class="grid">
     <section class="panel">
@@ -153,6 +153,17 @@ function parseDevtron(text) {
       }
       if ((m = t.match(/^(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)=(.*)$/))) {   // KEY=value
         entries.push({ key: m[1], value: unquoteYaml(m[2]), line: i + 1 });
+        continue;
+      }
+      // Copied from Devtron's build arguments screen: the name alone on a line, its value on the next one, as it is.
+      // An empty line there means that the value is empty.
+      if (/^[A-Z_][A-Z0-9_]*$/.test(t)) {
+        const value = (lines[i + 1] ?? '').trim();
+        entries.push({ key: t, value, line: i + 1 });
+        if (!value) warnings.push(`${t} has no value under it (line ${i + 1}).`);
+        else if (/^[A-Z][A-Z0-9]*(_[A-Z0-9]+)+$/.test(value))
+          warnings.push(`${t} got the value ${value}, which looks like a name. Check that no value is missing (line ${i + 1}).`);
+        if (value) i++;
         continue;
       }
     }
