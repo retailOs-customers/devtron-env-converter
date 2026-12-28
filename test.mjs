@@ -27,6 +27,20 @@ assert.deepEqual(all.json, { X: '1', URL: 'https://a.b/c?d=e', Y: 'environment',
 assert.equal(all.warnings.length, 1, all.warnings.join());
 assert.match(all.warnings[0], /^Y appears twice with different values/);
 
+// build arguments copied from the screen: the value is under its name, and it is taken as it is
+const screen = aws('\nAUTH_SECRET\nab12cd\n\nAUTH_URL\nhttps://a.b/c\n\nBACKEND\nredis\n\nENABLED\ntrue\n\nODD\nx: y #z "q"\n\nPAIR\nK=v\n\nHASH\n#fff\n\nLIST\n- name: q\n');
+assert.deepEqual(screen.json, { AUTH_SECRET: 'ab12cd', AUTH_URL: 'https://a.b/c', BACKEND: 'redis', ENABLED: 'true', ODD: 'x: y #z "q"', PAIR: 'K=v', HASH: '#fff', LIST: '- name: q' });
+assert.deepEqual(screen.warnings, []);
+// without empty lines between them, and with the other blocks after it
+const mixed = aws('A_URL\r\nhttps://a.b\r\nB\r\n1\r\n- name: B\r\n  value: base\r\nC_D: environment\r\nLAST\r\nZ\r\n');
+assert.deepEqual(mixed.json, { A_URL: 'https://a.b', B: 'base', C_D: 'environment', LAST: 'Z' });
+assert.equal(mixed.warnings.length, 1, mixed.warnings.join());
+// a value that is not there is said, and does not move the ones after it
+const gap = aws('EMPTY\n\nNEXT\nv\n\nLOST\nTHE_NEXT\nw\n');
+assert.equal(gap.json.EMPTY, '');
+assert.equal(gap.json.NEXT, 'v');
+assert.match(gap.warnings.join('\n'), /EMPTY has no value[\s\S]*THE_NEXT, which looks like a name[\s\S]*not understood: w/);
+
 // AWS JSON goes in and comes out the same
 assert.deepEqual(aws(aws(list).text).json, aws(list).json);
 
