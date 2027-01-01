@@ -80,7 +80,7 @@
       <h2><span class="formats" role="group" aria-label="Output format"><button id="fmtEnv" aria-pressed="true">.env</button><button id="fmtAws" aria-pressed="false">AWS JSON</button></span> <span class="count" id="count"></span>
         <span class="btns"><button id="copy" class="primary">Copy</button><button id="download">Download .env.local</button></span></h2>
       <textarea id="output" spellcheck="false" readonly aria-label="Result"></textarea>
-      <p class="note" id="awsNote" hidden>In AWS: open the secret, Plaintext tab, and paste. Saving replaces the whole secret, so names that are not here are removed. To add to a secret, paste its current JSON on the left first.</p>
+      <p class="note" id="awsNote" hidden>For a static store: run <code>pnpm exec static-store settings &lt;store&gt;.json</code> and paste into the page it opens. For another secret in AWS: open it, Plaintext tab, and paste. Saving replaces the whole secret, so names that are not here are removed. To add to a secret, paste its current JSON on the left first.</p>
     </section>
   </div>
   <div class="warns" id="warns"></div>
