@@ -74,6 +74,7 @@
         <label><input type="checkbox" id="optDollar" checked> Escape <code>$</code> (Next.js expands <code>$VAR</code>)</label>
         <label><input type="checkbox" id="optSort"> Sort keys A→Z</label>
         <label><input type="checkbox" id="optEmpty" checked> Keep empty values</label>
+        <label id="staticLabel" hidden><input type="checkbox" id="optStatic"> <strong>Static store:</strong> leave out what it does not use (Redis, cache, old addresses)</label>
       </div>
     </section>
     <section class="panel">
@@ -222,6 +223,13 @@ function quoteEnv(value, escapeDollar) {
   return `"${v.replace(/\n/g, '\\n').replace(/"/g, '\\"')}"`;
 }
 
+/**
+ * Settings of the old servers that a static store does not use. It has its own cache, catalog and addresses, and Redis of
+ * the old servers cannot be reached from it. The list is explained in the monorepo: docs/runbooks/static-store-settings.md,
+ * "What you do not need". YOULEAP_ACTIONS_KEY and SAF_CDN_BASE_URL are needed, and are not here.
+ */
+const NOT_STATIC = /^(REDIS_\w+|UPSTASH_\w+|CACHE_\w+|PAGE_CACHE_HANDLER_ENABLED|DYNAMODB_CACHE_TABLE|CATALOG_API_(URL|KEY|TIMEOUT_MS|MAX_CONCURRENCY)|SKIP_CATALOG_PREBUILD|NEXT_PUBLIC_(SERVER_URL|SITE_URL|MEDUSA_BACKEND_URL|SAF_CDN_BASE_URL)|BETTER_AUTH_URL|NEXT_SERVER_ACTIONS_ENCRYPTION_KEY|AWS_(REGION|DEFAULT_REGION|ACCESS_KEY_ID|SECRET_ACCESS_KEY|SESSION_TOKEN|PROFILE|ROLE_ARN|WEB_IDENTITY_TOKEN_FILE)|YOULEAP_(SERVE|SERVE_\w+|DEFER_\w+|VERIFIED_NEXT)|BUILD_VERSION|PORT|HOSTNAME|NODE_ENV|NODE_OPTIONS)$/;
+
 /** The entries to write, one per name. A name that repeats with another value is reported, and the last one wins. */
 function pick(text, opts) {
   const { entries, warnings } = parseDevtron(text);
@@ -233,11 +241,13 @@ function pick(text, opts) {
     last.set(e.key, e);
   }
   let list = [...last.values()];
+  const unused = list.filter((e) => NOT_STATIC.test(e.key)).map((e) => e.key);
+  if (opts.static) list = list.filter((e) => !NOT_STATIC.test(e.key));
   if (opts.sort) list.sort((a, b) => a.key.localeCompare(b.key));
   const refs = list.filter((e) => e.ref !== undefined && e.value === undefined);
   for (const e of refs) warnings.push(`${e.key} comes from a reference (${e.ref}). Fill it in by hand.`);
   list = list.filter((e) => refs.includes(e) || (e.value ?? '') !== '' || opts.keepEmpty);
-  return { list, refs, warnings, count: list.length - refs.length };
+  return { list, refs, warnings, unused, count: list.length - refs.length };
 }
 
 function toEnv(text, opts) {
@@ -250,11 +260,11 @@ function toEnv(text, opts) {
 
 /** AWS Secrets Manager keeps names and values as strings, so true and 3000 get quotes too. JSON has no comments: references are only reported. */
 function toAws(text, opts) {
-  const { list, refs, warnings, count } = pick(text, opts);
+  const { list, refs, warnings, unused, count } = pick(text, opts);
   const pairs = list.filter((e) => !refs.includes(e)).map((e) => [e.key, e.value ?? '']);
   // written pair by pair: an object would move a numeric name to the top
   const out = pairs.map(([k, v]) => `  ${JSON.stringify(k)}: ${JSON.stringify(v)}`);
-  return { text: out.length ? `{\n${out.join(',\n')}\n}\n` : '', count, warnings };
+  return { text: out.length ? `{\n${out.join(',\n')}\n}\n` : '', count, warnings, unused };
 }
 
 if (typeof module !== 'undefined') module.exports = { parseDevtron, toEnv, toAws, quoteEnv };
@@ -266,18 +276,20 @@ if (typeof document !== 'undefined') {
   const render = () => {
     $('fmtEnv').setAttribute('aria-pressed', String(!aws)); $('fmtAws').setAttribute('aria-pressed', String(aws));
     $('optDollar').disabled = aws;   // only .env files expand $VAR
-    $('awsNote').hidden = !aws;
+    $('awsNote').hidden = $('staticLabel').hidden = !aws;
     $('download').textContent = aws ? 'Download secret.json' : 'Download .env.local';
     const r = (aws ? toAws : toEnv)($('input').value, {
-      escapeDollar: $('optDollar').checked, sort: $('optSort').checked, keepEmpty: $('optEmpty').checked,
+      escapeDollar: $('optDollar').checked, sort: $('optSort').checked, keepEmpty: $('optEmpty').checked, static: aws && $('optStatic').checked,
     });
     $('output').value = r.text;
     $('count').textContent = r.count ? `${r.count} variable${r.count === 1 ? '' : 's'}` : '';
     $('warns').innerHTML = r.warnings.length
       ? '<strong>Check these:</strong><ul>' + r.warnings.map((w) => `<li>${w.replace(/[<>&]/g, (c) => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;' }[c]))}</li>`).join('') + '</ul>'
       : '';
+    // names only, and every one of them is in the list above, so there is nothing to escape
+    if (aws && r.unused.length) $('warns').innerHTML += `<p><strong>${$('optStatic').checked ? 'Left out, a static store does not use them:' : 'A static store does not use these. Tick "Static store" to leave them out:'}</strong> ${r.unused.join(', ')}</p>`;
   };
-  ['input', 'optDollar', 'optSort', 'optEmpty'].forEach((id) => $(id).addEventListener('input', render));
+  ['input', 'optDollar', 'optSort', 'optEmpty', 'optStatic'].forEach((id) => $(id).addEventListener('input', render));
   const choose = (v) => { aws = v; history.replaceState(null, '', v ? '#aws' : location.pathname); render(); };
   $('fmtEnv').addEventListener('click', () => choose(false));
   $('fmtAws').addEventListener('click', () => choose(true));
