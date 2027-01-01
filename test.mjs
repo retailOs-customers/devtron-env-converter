@@ -47,6 +47,14 @@ assert.deepEqual(aws(aws(list).text).json, aws(list).json);
 // a secret copied as one line, with more settings under it
 assert.deepEqual(aws('{"A":"1","B":"x"}\nB=2\n').json, { A: '1', B: '2' });
 
+// what a static store does not use is named, and left out only when asked. What it needs stays
+const old = 'REDIS_URL=redis://a\nCACHE_BACKEND=redis\nNEXT_PUBLIC_SITE_URL=https://a.b\nYOULEAP_SERVE=on\nAWS_REGION=x\nYOULEAP_ACTIONS_KEY=k\nSAF_CDN_BASE_URL=s\nINDEXABLE=false\nAWS_BUCKET=b\nNEXT_PUBLIC_IMAGE_CDN_HOST=h\nYOULEAP_MEDIA_ORIGIN=m\n';
+const gone = ['REDIS_URL', 'CACHE_BACKEND', 'NEXT_PUBLIC_SITE_URL', 'YOULEAP_SERVE', 'AWS_REGION'];
+assert.equal(aws(old).count, 11);
+assert.deepEqual(aws(old).unused, gone);
+assert.deepEqual(Object.keys(aws(old, { static: true }).json), ['YOULEAP_ACTIONS_KEY', 'SAF_CDN_BASE_URL', 'INDEXABLE', 'AWS_BUCKET', 'NEXT_PUBLIC_IMAGE_CDN_HOST', 'YOULEAP_MEDIA_ORIGIN']);
+assert.deepEqual(aws(old, { static: true }).unused, gone);
+
 // .env is as it was
 assert.equal(toEnv(list, opts).text, 'A=true\nB=3000\nC=\'pa\\$\\$"w\\ord\'\nD=\n');
 assert.match(toEnv(more, opts).text, /^PEM="one\\ntwo"\n# REF=  \(valueFrom: /);
